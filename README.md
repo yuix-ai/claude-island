@@ -1,11 +1,14 @@
 # Claude Island
 
-A Dynamic Island style pill for Windows that shows what your Claude Code sessions are doing. It sits in the bottom-right corner and expands on hover. The interface text is in Malay.
+A Dynamic Island style pill for Windows that shows what your Claude Code sessions are doing. It starts in the bottom-right corner, expands on hover, and you can drag it anywhere. The interface text is in Malay.
 
 ## Features
 
 - Every local session with its status, current action, elapsed time, plan progress and subagent count.
 - Click a session card to open it in the Claude desktop app.
+- A "TUNGGU KAU" (waiting for you) list: sessions whose last turn asked a question or is ready for review, including ones no longer running, with the question, sidebar section and age. The pill shows how many.
+- Drag the pill to any spot or monitor. It remembers the position, and the list opens downwards when the pill is in the top half of the screen.
+- Reopens itself if Windows display errors crash it.
 - A finished session you `/compact` by hand leaves the list, and comes back when you send a new prompt. Automatic compaction does not hide anything.
 - Render indicator for render commands and for `ffmpeg`, `aerender`, `blender` and `Adobe Media Encoder` processes.
 - Optional notification cards from [Claude Notifier](https://github.com/yuix-ai/claude-notifier).
@@ -34,8 +37,8 @@ Start with Windows: `.\autostart.ps1` (remove with `.\autostart.ps1 -Buang`). In
 
 ## Use
 
-- Hover to expand. Click the pill to keep it open.
-- Right-click for always on top, show idle sessions, and close.
+- Hover to expand. Click the pill to keep it open, drag it to move it.
+- Right-click to return to the bottom-right corner, toggle always on top and idle sessions, or close.
 - `ClaudeIsland.exe --shot out.png` renders the interface to an image.
 - `ClaudeIsland.exe --bench fps.txt` measures the animation frame rate.
 - To count your own scripts as renders, list their names in `render-words.txt` next to the exe, one per line, then restart.
@@ -53,6 +56,8 @@ While Island is running, notifications show up as cards inside it with the same 
 ## How it reads data
 
 Read-only, local files: `~/.claude/sessions/*.json` and `~/.claude/projects/*/<sessionId>.jsonl`. No hooks and no network. These formats are internal to Claude Code, so an update can change them; `src/Data.cs` is the place to adjust.
+
+The waiting list also reads the Claude desktop app's `%APPDATA%\Claude\claude-code-sessions` files and the sidebar sections in `claude_desktop_config.json` (nothing else from that file is kept or shown). See `src/Asks.cs`.
 
 ## Limits
 

@@ -30,6 +30,7 @@ namespace ClaudeIsland
     {
         public List<SessionView> Sessions = new List<SessionView>();
         public List<RenderProc> Renders = new List<RenderProc>();
+        public List<AskView> Asks = new List<AskView>();          // tunggu reply atau feedback
         public HashSet<string> Cleared = new HashSet<string>();    // siap dan dah /compact: tak ditunjuk
     }
 
@@ -56,6 +57,7 @@ namespace ClaudeIsland
         readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue, RecursionLimit = 200 };
         static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         static readonly Regex RenderWords = BuildRenderWords();
+        readonly AskReader asks = new AskReader();
 
         // render-words.txt sebelah exe (satu nama skrip sebaris) tambah arahan sendiri yang dikira render.
         static Regex BuildRenderWords()
@@ -87,6 +89,9 @@ namespace ClaudeIsland
             }
             snap.Sessions = snap.Sessions.OrderBy(s => (int)s.State).ThenByDescending(s => s.Since).ToList();
             snap.Renders = FindRenders();
+            snap.Asks = asks.Collect(new HashSet<string>(snap.Sessions
+                .Where(s => s.State == State.Running || s.State == State.Render || s.State == State.Waiting)
+                .Select(s => s.HostId)));
             return snap;
         }
 

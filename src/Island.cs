@@ -1,3 +1,4 @@
+using System.Globalization;
 // Claude Island: pil ala Dynamic Island di penjuru kanan bawah.
 using System;
 using System.Collections.Generic;
@@ -60,6 +61,13 @@ namespace ClaudeIsland
                 FontSize = size, Foreground = color, FontWeight = weight,
                 TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center
             };
+        }
+        public static string Ago(DateTime since)
+        {
+            var t = DateTime.UtcNow - since;
+            if (t.TotalDays >= 1) return (int)t.TotalDays + " hari lepas";
+            if (t.TotalHours >= 1) return (int)t.TotalHours + " jam lepas";
+            return Math.Max(0, (int)t.TotalMinutes) + " minit lepas";
         }
         public static string Clock(DateTime since)
         {
@@ -202,6 +210,58 @@ namespace ClaudeIsland
         }
     }
 
+    // Kad untuk sesi yang tunggu reply atau feedback.
+    class AskRow : Border
+    {
+        readonly TextBlock name = Theme.Txt(12.5, Theme.Text, FontWeights.SemiBold);
+        readonly TextBlock badge = Theme.Txt(10, Theme.Text, FontWeights.Bold);
+        readonly TextBlock meta = Theme.Txt(10.5, Theme.Dim, FontWeights.Normal);
+        readonly TextBlock need = Theme.Txt(12, Theme.Dim, FontWeights.Normal);
+        string hostId;
+
+        public AskRow()
+        {
+            Cursor = Cursors.Hand;
+            Background = Theme.Card;
+            CornerRadius = new CornerRadius(14);
+            Padding = new Thickness(12, 8, 12, 9);
+            Margin = new Thickness(0, 6, 0, 0);
+            MouseEnter += delegate { Background = Theme.CardHover; };
+            MouseLeave += delegate { Background = Theme.Card; };
+            MouseLeftButtonUp += delegate { Claude.Open(hostId); };
+
+            var head = new DockPanel();
+            DockPanel.SetDock(badge, Dock.Right);
+            badge.Margin = new Thickness(8, 0, 0, 0);
+            head.Children.Add(badge);
+            head.Children.Add(name);
+
+            need.TextWrapping = TextWrapping.Wrap;
+            need.LineHeight = 16;
+            need.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+            need.MaxHeight = 32;
+            need.Margin = new Thickness(0, 3, 0, 0);
+            meta.Margin = new Thickness(0, 4, 0, 0);
+
+            var box = new StackPanel();
+            box.Children.Add(head);
+            box.Children.Add(need);
+            box.Children.Add(meta);
+            Child = box;
+        }
+
+        public void Update(AskView a)
+        {
+            hostId = a.HostId;
+            name.Text = a.Title;
+            badge.Text = a.Review ? "SEMAK" : "PERLU REPLY";
+            badge.Foreground = Theme.Of(a.Review ? State.Done : State.Waiting);
+            need.Text = a.Need;
+            meta.Text = (a.Section.Length > 0 ? a.Section + " · " : "") + Theme.Ago(a.At);
+            ToolTip = a.Need;
+        }
+    }
+
     class IslandWindow : Window
     {
         const double PillWidth = 300, OpenWidth = 390;
@@ -213,6 +273,10 @@ namespace ClaudeIsland
         readonly TextBlock right = Theme.Txt(12, Theme.Dim, FontWeights.SemiBold);
         readonly StackPanel list = new StackPanel();
         readonly StackPanel renders = new StackPanel();
+        readonly StackPanel askList = new StackPanel();
+        readonly StackPanel idleList = new StackPanel();
+        readonly TextBlock askHead = Theme.Txt(11, Theme.Of(State.Waiting), FontWeights.Bold);
+        readonly Dictionary<string, AskRow> askRows = new Dictionary<string, AskRow>();
         internal readonly Notes notes = new Notes();
         readonly ScrollViewer scroll;
         readonly StackPanel body = new StackPanel();
@@ -228,6 +292,12 @@ namespace ClaudeIsland
         readonly Dictionary<string, Row> rows = new Dictionary<string, Row>();
         bool pinned, hover, showIdle = true;
         int busy;
+
+        readonly StackPanel stack = new StackPanel();
+        Point? spot;                    // kiri-atas pil, null = penjuru kanan bawah
+        Point grab;
+        double grabLeft, grabTop;
+        bool pressed, dragging;
 
         public IslandWindow()
         {
@@ -257,19 +327,54 @@ namespace ClaudeIsland
             head.Children.Add(mid);
             head.Cursor = Cursors.Hand;
             head.Background = Brushes.Transparent;
-            head.MouseLeftButtonUp += delegate { pinned = !pinned; if (!pinned) hover = false; ApplyOpen(); };
+            // Klik = kekalkan senarai terbuka. Tarik = alih pil ke mana-mana.
+            head.MouseLeftButtonDown += delegate
+            {
+                grab = Cursor_(); grabLeft = Left; grabTop = Top; pressed = true; head.CaptureMouse();
+            };
+            head.MouseMove += delegate
+            {
+                if (!pressed) return;
+                var move = Cursor_() - grab;
+                if (!dragging)
+                {
+                    if (Math.Abs(move.X) < 4 && Math.Abs(move.Y) < 4) return;
+                    dragging = true; pinned = hover = false; ApplyOpen();
+                }
+                Left = grabLeft + move.X;
+                Top = grabTop + move.Y;
+            };
+            head.MouseLeftButtonUp += delegate
+            {
+                if (!pressed) return;
+                bool moved = dragging;
+                if (moved) Settle(head);
+                pressed = dragging = false;
+                head.ReleaseMouseCapture();
+                if (moved) return;
+                pinned = !pinned; if (!pinned) hover = false; ApplyOpen();
+            };
+            head.LostMouseCapture += delegate
+            {
+                if (!pressed) return;                       // capture hilang tengah tarik
+                if (dragging) Settle(head);
+                pressed = dragging = false;
+            };
 
             body.Width = OpenWidth - 22;     // lebar tetap supaya teks tak tersusun semula masa animasi
             body.HorizontalAlignment = HorizontalAlignment.Right;
             body.Children.Add(renders);
             body.Children.Add(list);
+            askHead.Margin = new Thickness(4, 12, 0, 0);
+            body.Children.Add(askHead);
+            body.Children.Add(askList);
+            body.Children.Add(idleList);
             scroll = new ScrollViewer
             {
                 Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
-                MaxHeight = Math.Min(540, SystemParameters.WorkArea.Height - 120), Visibility = Visibility.Collapsed
+                MaxHeight = Math.Min(720, SystemParameters.WorkArea.Height - 120), Visibility = Visibility.Collapsed
             };
 
-            var stack = new StackPanel();
             stack.Children.Add(scroll);     // senarai naik ke atas, pil kekal di bawah
             stack.Children.Add(notes);
             stack.Children.Add(head);
@@ -288,6 +393,14 @@ namespace ClaudeIsland
             Content = shell;
 
             var menu = new ContextMenu();
+            var home = new MenuItem { Header = "Balik ke penjuru kanan bawah" };
+            home.Click += delegate
+            {
+                spot = null;
+                try { File.Delete(SpotFile); } catch (Exception) { }
+                Dock_();
+            };
+            menu.Items.Add(home);
             var top = new MenuItem { Header = "Sentiasa di atas", IsCheckable = true, IsChecked = true };
             top.Click += delegate { Topmost = top.IsChecked; };
             var idle = new MenuItem { Header = "Tunjuk sesi idle", IsCheckable = true, IsChecked = true };
@@ -302,11 +415,11 @@ namespace ClaudeIsland
             // Tangguh sikit sebelum tutup supaya senarai tak berkelip bila mouse lalu di tepi.
             var leave = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
             leave.Tick += delegate { leave.Stop(); if (!shell.IsMouseOver && !menu.IsOpen) { hover = false; ApplyOpen(); } };
-            shell.MouseEnter += delegate { leave.Stop(); hover = true; ApplyOpen(); };
+            shell.MouseEnter += delegate { leave.Stop(); if (pressed) return; hover = true; ApplyOpen(); };
             shell.MouseLeave += delegate { leave.Start(); };
             menu.Closed += delegate { leave.Start(); };
             SystemParameters.StaticPropertyChanged += delegate { Dock_(); };
-            Loaded += delegate { Dock_(); };
+            Loaded += delegate { LoadSpot(); Dock_(); };
 
             title.Text = "Claude Island";
             sub.Text = "Baca sesi...";
@@ -318,12 +431,96 @@ namespace ClaudeIsland
             Tick();
         }
 
+        const double Edge = 14, HeadHeight = 48;       // margin shell, tinggi pil
+
+        static string SpotFile
+        {
+            get { return System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "position.txt"); }
+        }
+
+        // Susun window ikut tempat pil: separuh atas skrin kembang ke bawah, separuh kiri kembang ke kanan.
         void Dock_()
         {
-            var area = SystemParameters.WorkArea;
-            Height = area.Height;
-            Left = area.Right - Width;
-            Top = area.Bottom - Height;
+            if (pressed) return;
+            var area = spot.HasValue ? AreaAt(new Point(spot.Value.X + PillWidth / 2, spot.Value.Y + HeadHeight / 2)) : SystemParameters.WorkArea;
+            var at = spot ?? new Point(area.Right - Edge - PillWidth, area.Bottom - Edge - HeadHeight);
+            at.X = Math.Max(area.Left, Math.Min(at.X, area.Right - PillWidth));
+            at.Y = Math.Max(area.Top, Math.Min(at.Y, area.Bottom - HeadHeight));
+            bool up = at.Y + HeadHeight / 2 > area.Top + area.Height / 2;
+            bool right = at.X + PillWidth / 2 > area.Left + area.Width / 2;
+
+            shell.HorizontalAlignment = body.HorizontalAlignment = right ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+            shell.VerticalAlignment = up ? VerticalAlignment.Bottom : VerticalAlignment.Top;
+            var head = stack.Children.Cast<UIElement>().First(c => c != scroll && c != notes);
+            var order = up ? new UIElement[] { scroll, notes, head } : new UIElement[] { head, notes, scroll };
+            if (!stack.Children.Cast<UIElement>().SequenceEqual(order))
+            {
+                stack.Children.Clear();
+                foreach (var c in order) stack.Children.Add(c);
+            }
+
+            Height = Math.Max(160, up ? at.Y + HeadHeight + Edge - area.Top : area.Bottom - at.Y + Edge);
+            Left = right ? at.X + PillWidth + Edge - Width : at.X - Edge;
+            Top = up ? at.Y + HeadHeight + Edge - Height : at.Y - Edge;
+        }
+
+        // Lepas tarik: ingat di mana pil berada sekarang.
+        void Settle(FrameworkElement head)
+        {
+            var p = head.TranslatePoint(new Point(0, 0), this);
+            double middle = Left + p.X + head.ActualWidth / 2;
+            spot = new Point(middle - PillWidth / 2, Top + p.Y - 1);
+            pressed = false;
+            Dock_();
+            try
+            {
+                File.WriteAllText(SpotFile, spot.Value.X.ToString(CultureInfo.InvariantCulture) + " " + spot.Value.Y.ToString(CultureInfo.InvariantCulture));
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        void LoadSpot()
+        {
+            try
+            {
+                var parts = File.ReadAllText(SpotFile).Split(' ');
+                spot = new Point(double.Parse(parts[0], CultureInfo.InvariantCulture), double.Parse(parts[1], CultureInfo.InvariantCulture));
+            }
+            catch (Exception) { spot = null; }          // tiada atau rosak: guna penjuru
+        }
+
+        [StructLayout(LayoutKind.Sequential)] struct Pt { public int X, Y; }
+        [StructLayout(LayoutKind.Sequential)] struct Box { public int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential)] struct MonitorInfo { public int Size; public Box Monitor, Work; public int Flags; }
+        [DllImport("user32.dll")] static extern bool GetCursorPos(out Pt p);
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(Pt p, int flags);
+        [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
+
+        double Scale
+        {
+            get
+            {
+                var source = PresentationSource.FromVisual(this);
+                return source == null ? 1 : source.CompositionTarget.TransformToDevice.M11;
+            }
+        }
+
+        Point Cursor_()
+        {
+            Pt p;
+            GetCursorPos(out p);
+            return new Point(p.X / Scale, p.Y / Scale);
+        }
+
+        // Kawasan kerja monitor yang paling dekat dengan titik ni.
+        Rect AreaAt(Point at)
+        {
+            var info = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
+            var p = new Pt { X = (int)(at.X * Scale), Y = (int)(at.Y * Scale) };
+            if (!GetMonitorInfo(MonitorFromPoint(p, 2), ref info)) return SystemParameters.WorkArea;
+            var w = info.Work;
+            return new Rect(w.Left / Scale, w.Top / Scale, (w.Right - w.Left) / Scale, (w.Bottom - w.Top) / Scale);
         }
 
         [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
@@ -361,6 +558,7 @@ namespace ClaudeIsland
             var mood = focus != null && focus.State == State.Waiting ? State.Waiting
                      : rendering ? State.Render
                      : focus != null ? focus.State
+                     : snap.Asks.Count > 0 ? State.Waiting
                      : snap.Sessions.Any(s => s.State == State.Done) ? State.Done : State.Idle;
 
             bars.Set(Theme.Of(mood), live.Count > 0 || snap.Renders.Count > 0);
@@ -371,6 +569,7 @@ namespace ClaudeIsland
                 sub.Text = focus.Action;
             }
             else if (snap.Renders.Count > 0) { title.Text = "Render jalan"; sub.Text = string.Join(", ", snap.Renders.Select(r => r.Name).ToArray()); }
+            else if (snap.Asks.Count > 0) { title.Text = snap.Asks.Count + " sesi tunggu kau"; sub.Text = snap.Asks[0].Title; }
             else
             {
                 title.Text = snap.Sessions.Count == 0 ? "Tiada sesi Claude Code" : "Semua sesi senyap";
@@ -382,6 +581,9 @@ namespace ClaudeIsland
             else right.Text = "";
             if (live.Count > 1) right.Text += (right.Text.Length > 0 ? "  " : "") + "+" + (live.Count - 1);
             right.Foreground = Theme.Of(mood);
+            // Masa ada sesi jalan, pil masih tunjuk berapa yang tunggu kau.
+            if (focus != null && snap.Asks.Count > 0)
+                right.Inlines.Add(new System.Windows.Documents.Run("  ● " + snap.Asks.Count) { Foreground = Theme.Of(State.Waiting) });
 
             while (renders.Children.Count > snap.Renders.Count) renders.Children.RemoveAt(renders.Children.Count - 1);
             for (int i = 0; i < snap.Renders.Count; i++)
@@ -392,27 +594,45 @@ namespace ClaudeIsland
                 ((TextBlock)((Border)renders.Children[i]).Child).Text = "Proses render: " + r.Name + (r.Count > 1 ? " ×" + r.Count : "") + " · " + Theme.Clock(r.Since);
             }
 
-            var shown = snap.Sessions.Where(s => showIdle || s.State != State.Idle).ToList();
-            var wanted = new List<Row>();
+            // Sesi yang dah ada dalam senarai "tunggu kau" tak diulang dalam senarai biasa.
+            var asking = new HashSet<string>(snap.Asks.Select(x => x.HostId));
+            var shown = snap.Sessions.Where(s => !asking.Contains(s.HostId) && (showIdle || s.State != State.Idle)).ToList();
+            var active = new List<Row>();
+            var quiet = new List<Row>();
             foreach (var s in shown)
             {
                 Row row;
                 if (!rows.TryGetValue(s.Id, out row)) rows[s.Id] = row = new Row();
                 row.Update(s);
-                wanted.Add(row);
+                (s.State == State.Idle ? quiet : active).Add(row);
             }
-            if (!list.Children.Cast<Row>().SequenceEqual(wanted))
+            Fill(list, active);
+            Fill(idleList, quiet);
+
+            var waiting = new List<AskRow>();
+            foreach (var x in snap.Asks)
             {
-                list.Children.Clear();
-                foreach (var row in wanted) list.Children.Add(row);
+                AskRow row;
+                if (!askRows.TryGetValue(x.HostId, out row)) askRows[x.HostId] = row = new AskRow();
+                row.Update(x);
+                waiting.Add(row);
             }
+            Fill(askList, waiting);
+            askHead.Text = "TUNGGU KAU (" + waiting.Count + ")";
+            askHead.Visibility = waiting.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             ApplyOpen();
         }
 
+        static void Fill<T>(StackPanel panel, List<T> wanted) where T : UIElement
+        {
+            if (panel.Children.Cast<UIElement>().SequenceEqual(wanted.Cast<UIElement>())) return;
+            panel.Children.Clear();
+            foreach (var row in wanted) panel.Children.Add(row);
+        }
         void ApplyOpen()
         {
             bool open = pinned || hover;
-            scroll.MaxHeight = Math.Max(120, Math.Min(540, Height - 90 - notes.ActualHeight));
+            scroll.MaxHeight = Math.Max(120, Math.Min(720, Height - 90 - notes.ActualHeight));
 
             double width = open || notes.Children.Count > 0 ? OpenWidth : PillWidth;
             if (width != wantWidth)
@@ -562,9 +782,21 @@ namespace ClaudeIsland
                 return;
             }
             bool first;
-            using (new Mutex(true, "ClaudeIsland.Yui", out first))
+            using (var mutex = new Mutex(true, "ClaudeIsland.Yui", out first))
             {
                 if (!first) return;
+                // WPF boleh mati bila paparan atau driver GPU reset (COMException dalam SyncFlush): buka balik.
+                AppDomain.CurrentDomain.UnhandledException += delegate
+                {
+                    var self = System.Diagnostics.Process.GetCurrentProcess();
+                    // Mati dalam 30 saat pertama: jangan ulang, elak gelung crash.
+                    if ((DateTime.Now - self.StartTime).TotalSeconds > 30)
+                    {
+                        mutex.Close();
+                        System.Diagnostics.Process.Start(self.MainModule.FileName);
+                    }
+                    Environment.Exit(1);
+                };
                 new Application().Run(new IslandWindow());
             }
         }
