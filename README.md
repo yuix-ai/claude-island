@@ -6,6 +6,7 @@ A Dynamic Island style pill for Windows that shows what your Claude Code session
 
 - Every local session with its status, current action, elapsed time, plan progress and subagent count.
 - Click a session card to open it in the Claude desktop app.
+- A finished session you `/compact` by hand leaves the list, and comes back when you send a new prompt. Automatic compaction does not hide anything.
 - Render indicator for render commands and for `ffmpeg`, `aerender`, `blender` and `Adobe Media Encoder` processes.
 - Optional notification cards from [Claude Notifier](https://github.com/yuix-ai/claude-notifier).
 - Expand and collapse animation with directional motion blur, at your monitor's refresh rate (up to 120 fps).

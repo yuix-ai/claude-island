@@ -30,6 +30,7 @@ namespace ClaudeIsland
     {
         public List<SessionView> Sessions = new List<SessionView>();
         public List<RenderProc> Renders = new List<RenderProc>();
+        public HashSet<string> Cleared = new HashSet<string>();    // siap dan dah /compact: tak ditunjuk
     }
 
     class ToolCall { public string Name, Detail; public DateTime At; public bool Render; }
@@ -42,6 +43,7 @@ namespace ClaudeIsland
         public List<string> PendingOrder = new List<string>();
         public List<Step> Plan = new List<Step>();
         public string LastAction = "";
+        public bool Compacted;          // /compact manual, belum ada kerja baru selepasnya
 
         public void ClearPending() { Pending.Clear(); PendingOrder.Clear(); }
     }
@@ -76,7 +78,7 @@ namespace ClaudeIsland
                 {
                     try
                     {
-                        var view = ReadSession(file);
+                        var view = ReadSession(file, snap.Cleared);
                         if (view != null) snap.Sessions.Add(view);
                     }
                     catch (IOException) { }             // fail tengah ditulis, cuba lagi tick depan
@@ -88,7 +90,7 @@ namespace ClaudeIsland
             return snap;
         }
 
-        SessionView ReadSession(string file)
+        SessionView ReadSession(string file, HashSet<string> cleared)
         {
             var s = json.DeserializeObject(ReadShared(file)) as Dictionary<string, object>;
             if (s == null || !Alive(Num(s, "pid"))) return null;
@@ -97,6 +99,10 @@ namespace ClaudeIsland
 
             var t = GetTranscript(id);
             if (t != null) Advance(t);
+
+            // Yui dah /compact sesi yang siap: keluarkan dari Island. Prompt baru akan munculkan balik.
+            // Compact automatik tak dikira sebab kerja mungkin belum siap.
+            if (t != null && t.Compacted && Str(s, "status") == "idle") { cleared.Add(id); return null; }
 
             var cwd = Str(s, "cwd").TrimEnd('\\', '/');
             var v = new SessionView
@@ -171,7 +177,7 @@ namespace ClaudeIsland
         {
             using (var fs = new FileStream(t.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             {
-                if (fs.Length < t.Offset) { t.Offset = 0; t.ClearPending(); t.Plan.Clear(); }
+                if (fs.Length < t.Offset) { t.Offset = 0; t.ClearPending(); t.Plan.Clear(); t.Compacted = false; }
                 if (fs.Length == t.Offset) return;
                 fs.Seek(t.Offset, SeekOrigin.Begin);
                 var line = new MemoryStream();
@@ -211,11 +217,18 @@ namespace ClaudeIsland
             if (o == null || Flag(o, "isSidechain") || Flag(o, "isMeta")) return;
 
             var type = Str(o, "type");
+            if (type == "system" && Str(o, "subtype") == "compact_boundary")
+            {
+                var meta = Get(o, "compactMetadata") as Dictionary<string, object>;
+                t.Compacted = meta != null && Str(meta, "trigger") == "manual";
+                return;
+            }
             if (type != "assistant" && type != "user") return;
             var msg = Get(o, "message") as Dictionary<string, object>;
             if (msg == null) return;
 
             var content = Get(msg, "content");
+            if (t.Compacted && IsNewWork(o, type, msg, content)) t.Compacted = false;
             if (content is string)
             {
                 if (type == "user") t.ClearPending();     // prompt baru: turn lama dah tamat
@@ -254,6 +267,15 @@ namespace ClaudeIsland
                 };
                 t.PendingOrder.Add(id);
             }
+        }
+
+        // Prompt atau balasan sebenar, bukan ringkasan compact atau baris arahan tempatan (/compact, /model).
+        static bool IsNewWork(Dictionary<string, object> o, string type, Dictionary<string, object> msg, object content)
+        {
+            if (Flag(o, "isCompactSummary")) return false;
+            if (type == "assistant") return Str(msg, "model") != "<synthetic>";
+            var text = content as string;
+            return text == null || !(text.StartsWith("<command-") || text.StartsWith("<local-command-"));
         }
 
         static void Finish(Transcript t, string id)

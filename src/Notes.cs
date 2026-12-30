@@ -94,6 +94,7 @@ namespace ClaudeIsland
         {
             foreach (var n in Children.OfType<Note>().ToList())
             {
+                if (snap.Cleared.Contains(n.Session)) { Remove(n); continue; }
                 var s = snap.Sessions.FirstOrDefault(x => x.Id == n.Session);
                 if (s == null) continue;
                 n.HostId = s.HostId;
